@@ -1,0 +1,17 @@
+[tools]
+bun = "latest"
+oxfmt = "latest"
+viteplus = "latest"
+
+[tasks.go]
+run = "bun run main.ts"
+
+[env]
+SEED = "ri_na_fragrance"                                       # Instagram handle without @ or https://www.instagram.com/
+OMNIROUTE_BASE_URL = "http://localhost:20128/v1"
+OMNIROUTE_MODEL = "openrouter/liquid/lfm-3-1.7b:free"
+# DECODO_BASE_URL removed - SDK uses https://scraper-api.decodo.com/v2/scrape automatically
+_.file = ".env"
+
+[tasks.lint]
+run = "vp lint"
