@@ -91,6 +91,7 @@ const CONFIG = {
     queriesPerTier: 3,
     searchResults: 20, // /search limit (1-20) for the site:instagram.com query
     listicleSearch: true, // also search "best <query> instagram accounts" and mine the pages for @handles
+    tagSearch: true, // also scrape Instagram tag pages /explore/tags/<term>/ for @handles
     listicleResults: 10,
     pagesPerQuery: 2,
   },
@@ -1057,6 +1058,34 @@ async function listicles(q, entry) {
   return n;
 }
 
+/** Scrape Instagram tag page for @handles (e.g. /explore/tags/nba/). */
+async function scrapeTagPage(q, entry) {
+  if (!C.discovery.tagSearch || done()) return 0;
+  const tagUrl = `https://www.instagram.com/explore/tags/${encodeURIComponent(q)}/`;
+  try {
+    const r = await scrape(tagUrl, {
+      pool: C.decodo.profilePool,
+      attempts: 2,
+      validate: (x) => x.status < 400,
+    });
+    const handles = uniq(
+      [...r.body.slice(0, C.decodo.maxPageBytes).matchAll(IG_LINK)]
+        .map((m) => m[1].toLowerCase())
+        .filter(isHandle),
+    ).slice(0, 20);
+    entry.tagResults = handles.length;
+    entry.tagHandles = handles;
+    handles.forEach((h) => addCandidate(h, `tag:${q}`, 2));
+    return handles.length;
+  } catch (e) {
+    if (isStop(e)) throw e;
+    entry.tagResults = 0;
+    entry.tagHandles = [];
+    entry.errors.push(e.message);
+    return 0;
+  }
+}
+
 async function discover(tier) {
   log(`\n▶ Tier "${tier.name}"`);
   const queries = uniq(
@@ -1081,6 +1110,8 @@ async function discover(tier) {
       listicleResults: 0,
       listicleHandles: [],
       pagesMined: [],
+      tagResults: 0,
+      tagHandles: [],
       errors: [],
     };
     searchLog.push(entry);
@@ -1091,8 +1122,8 @@ async function discover(tier) {
         warn(`"${q}": ${e.message}`);
         return 0;
       });
-    const [a, c] = await Promise.all([guard(searchProfiles(q, entry)), guard(listicles(q, entry))]);
-    log(`  "${q}" -> ${a} profile handle(s) from Google, ${c} from listicles/pages`);
+    const [a, c, t] = await Promise.all([guard(searchProfiles(q, entry)), guard(listicles(q, entry)), guard(scrapeTagPage(q, entry))]);
+    log(`  "${q}" -> ${a} profile handle(s) from Google, ${c} from listicles/pages, ${t} from tags`);
   });
 }
 
