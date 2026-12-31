@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * Instagram tag discovery via Google Search with randomized multi-page fetching.
+ * Instagram tag discovery via Google Search.
  *
- * Features:
- * - Always reads page 1 first (to check for matches)
- * - Fetches pages 1 + last 3 available Google pages
- * - Combines and deduplicates all discovered handles
+ * Collects exactly 5 profile handles per tag, spreading them across Google pages:
+ *   profile 1-2 from page 1
+ *   profile 3 from page 2
+ *   profile 4 from page 3
+ *   profile 5 from page 4
  *
- * Instagram's tag pages no longer expose handles in the initial HTML response,
- * so we search Google with "site:instagram.com <tag>" to discover profiles.
+ * This avoids returning the same few profiles every time.
  *
  * USAGE: DECODO_API_KEY=<key> TEST_QUERIES=tag1,tag2 node return_testing.ts
  */
@@ -19,7 +19,7 @@ const client = new DecodoClient({ webScrapingApi: { token: process.env.DECODO_AP
 
 // Instagram handles that are structural (not actual profiles)
 const RESERVED = new Set(
-  "p reel reels explore stories tv accounts directory about legal web developer _u popular tags locations direct challenge privacy terms press api help blog jobs media nba nbaallstar nba2k nbacares kingjames nyknicks spurs sixers nbaexperiences".split(" "),
+  "p reel reels explore stories tv accounts directory about legal web developer _u popular tags locations direct challenge privacy terms press api help blog jobs media".split(" "),
 );
 
 /** Extract @handles from Instagram search results (titles contain "@handle"). */
@@ -40,8 +40,8 @@ function extractHandles(results: Array<{ title?: string; url?: string }>): strin
   return [...new Set(handles)].filter((h) => !RESERVED.has(h));
 }
 
-/** Fetch a single Google page and return handles. Returns null on error. */
-async function fetchGooglePage(tag: string, page: number): Promise<string[] | null> {
+/** Fetch one Google page and return Instagram handles. */
+async function fetchGooglePage(tag: string, page: number): Promise<string[]> {
   const query = `site:instagram.com ${tag}`;
   const result = await client.webScrapingApi.scrape({
     target: Target.GoogleSearch,
@@ -50,12 +50,12 @@ async function fetchGooglePage(tag: string, page: number): Promise<string[] | nu
     page_from: page,
   });
 
-  if (!result.results?.length) return null;
-  const r = result.results[0]!; // TS confidence: length check above
+  if (!result.results?.length) return [];
+  const r = result.results[0]!;
 
   if (r.status_code >= 400) {
     console.log(`    Page ${page}: HTTP ${r.status_code}`);
-    return null;
+    return [];
   }
 
   const content = typeof r.content === "object" ? r.content : JSON.parse(String(r.content));
@@ -64,40 +64,34 @@ async function fetchGooglePage(tag: string, page: number): Promise<string[] | nu
   return extractHandles(organic);
 }
 
-/** Build page numbers: always page 1 + last 3 available pages. */
-function samplePages(maxPage: number): number[] {
-  const pages = new Set<number>([1]);
+/** Collect 5 handles across pages, taking 1 handle per page after the first 2 from page 1. */
+async function collectProfiles(tag: string, targetCount: number = 5): Promise<string[]> {
+  const collected: string[] = [];
+  let page = 1;
 
-  // Last 3 available pages
-  const lastThree = [Math.max(2, maxPage - 2), Math.max(3, maxPage - 1), maxPage].filter(
-    (p) => p >= 1,
-  );
+  while (collected.length < targetCount && page <= 10) {
+    const handles = await fetchGooglePage(tag, page);
+    console.log(`    Page ${page}: ${handles.length} profiles`);
 
-  lastThree.forEach((p) => pages.add(p));
-  return [...pages].sort((a, b) => a - b);
-}
-
-/** Search Google for Instagram profiles, sampling multiple random pages. */
-async function searchTag(tag: string): Promise<{ pages: number; handles: string[] }> {
-  // First, get page 1 to check for matches
-  const page1Handles = await fetchGooglePage(tag, 1);
-  console.log(`    Page 1: ${page1Handles?.length ?? 0} profiles`);
-
-  // Sample pages: always page 1 + last 3 available (up to 10 total)
-  const pagesToFetch = samplePages(10);
-
-  // Fetch all selected pages in parallel
-  const pageResults = await Promise.allSettled(pagesToFetch.map((p) => fetchGooglePage(tag, p)));
-
-  // Collect all handles
-  const allHandles = new Set<string>();
-  for (const result of pageResults) {
-    if (result.status === "fulfilled" && result.value) {
-      for (const h of result.value) allHandles.add(h);
+    if (page === 1) {
+      // Take first 2 from page 1
+      for (const h of handles) {
+        if (collected.length >= 2) break;
+        if (!collected.includes(h)) collected.push(h);
+      }
+    } else {
+      // Take 1 handle from each subsequent page
+      for (const h of handles) {
+        if (collected.includes(h)) continue;
+        collected.push(h);
+        break; // only one per page
+      }
     }
+
+    page++;
   }
 
-  return { pages: pagesToFetch.length, handles: [...allHandles].slice(0, 25) };
+  return collected;
 }
 
 async function main(): Promise<void> {
@@ -112,14 +106,14 @@ async function main(): Promise<void> {
     .map((s) => s.trim())
     .filter(Boolean);
 
-  console.log(`\n═══ Instagram Tag Discovery ║ Randomized Multi-Page ═══\n`);
+  console.log(`\n═══ Instagram Tag Discovery ║ Sequential Pages ═══\n`);
   console.log(`Tags: ${queries.join(", ")}\n`);
 
   for (const tag of queries) {
     try {
       console.log(`Discovering @${tag}...`);
-      const { pages, handles } = await searchTag(tag);
-      console.log(`  → ${pages} page(s) checked, ${handles.length} unique profile(s)`);
+      const handles = await collectProfiles(tag, 5);
+      console.log(`  → ${handles.length} profile(s)`);
       if (handles.length) console.log(`  → ${handles.join(", ")}`);
       else console.log(`  → (no profiles found)`);
     } catch (e) {
